@@ -1,0 +1,225 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Avatar</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;touch-action:none}
+#bg{position:fixed;inset:0;background:#14121f}
+#bg.studio{background:radial-gradient(ellipse at 28% 18%,#6a58a8 0,transparent 55%),radial-gradient(ellipse at 78% 72%,#1d7fa3 0,transparent 52%),#14121f}
+#bg.studio::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,rgba(255,255,255,.05) 0 38px,transparent 38px 96px);filter:blur(7px)}
+#bg.room{background:radial-gradient(circle at 80% 25%,#ffd9a0 0,transparent 30%),linear-gradient(180deg,#8a5a3c 0,#5a3a28 62%,#3b261b 62%,#2a1a12 100%)}
+#bg.room::before{content:"";position:absolute;left:8%;top:14%;width:26%;height:24%;background:#ffe9c4;opacity:.55;filter:blur(10px);border-radius:6px}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#safe{position:fixed;inset:0;display:none;pointer-events:none}
+.z{position:absolute;background:rgba(255,0,60,.2);border:1px dashed #ff3b6b;color:#fff;font:600 11px sans-serif;display:flex;align-items:center;justify-content:center;text-align:center}
+.top{left:0;right:0;top:0;height:11%}.right{right:0;top:42%;width:17%;height:38%}.feed{left:0;bottom:7%;width:78%;height:28%}.inp{left:0;right:0;bottom:0;height:7%}
+#msg{position:fixed;left:0;right:0;top:45%;text-align:center;color:#fff;font:14px sans-serif;text-shadow:0 1px 4px #000}
+</style>
+<script type="importmap">
+{"imports":{"three":"./lib/three.module.min.js","three/addons/":"./lib/addons/","three/examples/jsm/":"./lib/addons/"}}
+</script>
+</head><body>
+<div id="bg" class="studio"></div>
+<canvas id="c"></canvas>
+<div id="safe"><div class="z top">TikTok top bar</div><div class="z right">Side icons</div><div class="z feed">Comment feed</div><div class="z inp">Comment input</div></div>
+<div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from './lib/three-vrm.module.min.js';
+
+const AB = window.AndroidBridge || { ready(){}, log(){} };
+const msgEl = document.getElementById('msg');
+const status = s => { msgEl.textContent = s || ''; if (s) AB.log(s); };
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const rnd = (a,b) => a + Math.random()*(b-a);
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 30);
+scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(0.8,1.7,1.6); scene.add(key);
+const rim = new THREE.DirectionalLight(0x9ab8ff, 1.1); rim.position.set(-1,1.6,-1.2); scene.add(rim);
+function resize(){ renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+// camera state (pinch = z, drag = x/y)
+const cam = { x:0, y:1.3, z:1.8 };
+const camS = { x:0, y:1.3, z:1.8 };
+const ptrs = new Map(); let lastDist = 0;
+const pdist = () => { const a=[...ptrs.values()]; return Math.hypot(a[0].x-a[1].x, a[0].y-a[1].y); };
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY}); if (ptrs.size===2) lastDist = pdist(); });
+canvas.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  const dx = e.clientX-p.x, dy = e.clientY-p.y; p.x = e.clientX; p.y = e.clientY;
+  if (ptrs.size===1){ const k = cam.z*0.536/innerHeight; cam.x -= dx*k; cam.y += dy*k; }
+  else if (ptrs.size===2){ const d = pdist(); if (lastDist>0) cam.z = clamp(cam.z*lastDist/d, 0.5, 6); lastDist = d; }
+});
+const up = e => { ptrs.delete(e.pointerId); lastDist = 0; };
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+let home = { x:0, y:1.3, z:1.8 };
+
+// ---------- model ----------
+let vrm=null, root=null, morphMeshes=[], bones={};
+const lookTarget = new THREE.Object3D(); scene.add(lookTarget);
+const loader = new GLTFLoader(); loader.register(p => new VRMLoaderPlugin(p));
+const normName = s => s.toLowerCase().replace(/[^a-z]/g,'').replace(/left$/,'l').replace(/right$/,'r');
+function clearModel(){
+  if (root){ scene.remove(root); root.traverse(o => { if (o.geometry) o.geometry.dispose(); const m=o.material; if (m) (Array.isArray(m)?m:[m]).forEach(x=>x.dispose()); }); }
+  vrm=null; root=null; morphMeshes=[]; bones={};
+}
+function loadModel(url){
+  status('Loading avatar…');
+  loader.load(url, gltf => {
+    clearModel();
+    vrm = gltf.userData.vrm || null;
+    if (vrm){ VRMUtils.rotateVRM0(vrm); root = vrm.scene; } else { root = gltf.scene; }
+    root.traverse(o => {
+      o.frustumCulled = false;
+      if (o.isMesh && o.morphTargetDictionary){
+        o.__idx = {}; for (const k in o.morphTargetDictionary) o.__idx[normName(k)] = o.morphTargetDictionary[k];
+        morphMeshes.push(o);
+      }
+    });
+    scene.add(root); root.updateMatrixWorld(true);
+    if (vrm){
+      for (const n of ['head','neck','chest','upperChest','spine','leftShoulder','rightShoulder','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm'])
+        bones[n] = vrm.humanoid.getNormalizedBoneNode(n);
+      if (vrm.lookAt) vrm.lookAt.target = lookTarget;
+      const hp = new THREE.Vector3(); (bones.head||root).getWorldPosition(hp);
+      home = { x:0, y:hp.y-0.14, z:1.75 };
+    } else {
+      const b = new THREE.Box3().setFromObject(root), h = b.max.y-b.min.y, c = b.getCenter(new THREE.Vector3());
+      root.position.x -= c.x; root.updateMatrixWorld(true);
+      home = { x:0, y:b.max.y-h*0.2, z:Math.max(0.8,h*1.1) };
+    }
+    Object.assign(cam, home); Object.assign(camS, home);
+    status('');
+  }, undefined, err => status('Avatar load failed: ' + ((err && err.message) || err)));
+}
+
+// ---------- face / animation state ----------
+const CH = ['aa','ih','ou','ee','oh','happy','sad','angry','surprised','relaxed','brow','smileL','blinkR'];
+const S = {}, T = {}; CH.forEach(k => { S[k]=0; T[k]=0; });
+let blinkV = 0, blinkT0 = -1, nextBlink = 2;
+const mT = { l:0, z:0 }, mS = { l:0, z:0 };
+let listenUntil = 0, guestL = 0, lastNod = -9, nodT0 = -9, browBump = 0, speakingNow = false;
+let emo = null;
+const EMO = {
+  LAUGH:   { dur:2.6, face:{happy:1,brow:.3}, pulse:.5, head:{shake:.05} },
+  SHOCKED: { dur:2.2, face:{surprised:1,brow:1}, head:{pitch:-.09} },
+  SMIRK:   { dur:2.4, face:{happy:.3,relaxed:.4,smileL:.8}, head:{roll:.07,yaw:-.06} },
+  HYPED:   { dur:3.0, face:{happy:1,brow:.6}, head:{bob:.06} },
+  THINKING:{ dur:3.2, face:{brow:.35,relaxed:.2,ou:.15}, head:{roll:-.07,pitch:.05,yaw:.1}, look:[.35,.3] },
+  WINK:    { dur:1.2, face:{happy:.55,blinkR:1} }
+};
+let lookGoal = new THREE.Vector3(), nextSacc = 1, awayUntil = 0;
+
+window.host = {
+  mouth(l,z){ mT.l = l; mT.z = z; speakingNow = l > 0.02; },
+  emotion(tag){ const d = EMO[String(tag).toUpperCase()]; if (d) emo = { d, t0: performance.now()/1000 }; },
+  listening(on){ listenUntil = performance.now()/1000 + (on ? 3 : 0); },
+  guestLevel(l){
+    const now = performance.now()/1000; const rise = l > 0.12 && guestL <= 0.12;
+    guestL = l; if (l > 0.08) listenUntil = Math.max(listenUntil, now + 1.4);
+    if (rise && now - lastNod > 1.6){ lastNod = now; nodT0 = now; browBump = 1; }
+  },
+  background(n){ const bg = document.getElementById('bg'); bg.style.background=''; bg.className='';
+    if (n==='studio'||n==='room') bg.className = n; else if (n==='green') bg.style.background = '#00FF00'; else bg.style.background = n; },
+  safeZone(on){ document.getElementById('safe').style.display = on ? 'block' : 'none'; },
+  loadModel, resetCam(){ Object.assign(cam, home); }
+};
+
+function setRot(n,x,y,z){ if (n) n.rotation.set(x,y,z); }
+function applyFace(){
+  if (vrm && vrm.expressionManager){
+    const em = vrm.expressionManager, set = (n,v) => { try { em.setValue(n, clamp(v,0,1)); } catch(e){} };
+    set('aa',S.aa); set('ih',S.ih); set('ou',S.ou); set('ee',S.ee); set('oh',S.oh);
+    set('happy',S.happy); set('sad',S.sad); set('angry',S.angry); set('surprised',S.surprised); set('relaxed',S.relaxed);
+    set('blink',blinkV); set('blinkRight',S.blinkR);
+  }
+  if (morphMeshes.length){
+    const A = {
+      jawopen:S.aa*.8+S.oh*.4, mouthfunnel:S.ou*.8+S.oh*.3, mouthpucker:S.ou*.5,
+      mouthsmilel:S.happy*.8+S.smileL*.6, mouthsmiler:S.happy*.8,
+      mouthstretchl:S.ee*.5+S.ih*.3, mouthstretchr:S.ee*.5+S.ih*.3,
+      eyeblinkl:blinkV, eyeblinkr:Math.max(blinkV,S.blinkR),
+      eyewidel:S.surprised*.8, eyewider:S.surprised*.8,
+      browinnerup:S.brow+S.surprised*.5, browouterupl:S.brow*.6, browouterupr:S.brow*.6,
+      browdownl:S.angry, browdownr:S.angry, mouthfrownl:S.sad, mouthfrownr:S.sad,
+      cheeksquintl:S.happy*.5, cheeksquintr:S.happy*.5
+    };
+    for (const m of morphMeshes) for (const k in A){ const i = m.__idx[k]; if (i !== undefined) m.morphTargetInfluences[i] = clamp(A[k],0,1); }
+  }
+}
+
+function update(dt, t){
+  // blink
+  if (blinkT0 < 0 && t > nextBlink){ blinkT0 = t; }
+  if (blinkT0 >= 0){ const p = (t-blinkT0)/0.15; if (p >= 1){ blinkV = 0; blinkT0 = -1; nextBlink = t + (Math.random()<0.15 ? 0.25 : rnd(2,5.5)); } else blinkV = Math.sin(Math.PI*p); }
+  // mouth from audio
+  mS.l += (mT.l - mS.l) * (mT.l > mS.l ? 0.6 : 0.3); mS.z += (mT.z - mS.z) * 0.3;
+  const ml = mS.l, z = mS.z;
+  for (const k of CH) T[k] = 0;
+  T.aa = ml*(1-z*0.6); T.ee = ml*z*0.55; T.ih = ml*z*0.25; T.oh = ml*(1-z)*0.35; T.ou = ml*(1-z)*0.2;
+  // listening
+  const listening = t < listenUntil && !speakingNow;
+  if (listening){ T.happy = 0.25; T.brow = 0.12; }
+  browBump = Math.max(0, browBump - dt*1.5); T.brow += browBump*0.45;
+  // emotion
+  let env = 0, hd = {};
+  if (emo){
+    const e = t - emo.t0; if (e > emo.d.dur) emo = null; else {
+      env = clamp(Math.min(e/0.25, (emo.d.dur-e)/0.6), 0, 1); env = env*env*(3-2*env);
+      for (const k in emo.d.face) T[k] = Math.max(T[k], emo.d.face[k]*env);
+      if (emo.d.pulse) T.aa += emo.d.pulse*env*(0.5+0.5*Math.sin(t*18))*(speakingNow?0.2:1);
+      hd = emo.d.head || {};
+    }
+  }
+  const sm = Math.min(1, dt*22);
+  for (const k of CH) S[k] += (T[k]-S[k])*sm;
+  applyFace();
+  if (!vrm){ if (root) root.position.y = Math.sin(t*1.5)*0.004; return; }
+  // body
+  setRot(bones.leftUpperArm,0,0,-1.25); setRot(bones.rightUpperArm,0,0,1.25);
+  setRot(bones.leftLowerArm,0,0,-0.12); setRot(bones.rightLowerArm,0,0,0.12);
+  const br = Math.sin(t*1.5);
+  setRot(bones.upperChest||bones.chest, br*0.012, Math.sin(t*0.4)*0.01, 0);
+  setRot(bones.spine, br*0.006, 0, 0);
+  setRot(bones.leftShoulder,0,0,-0.02*br); setRot(bones.rightShoulder,0,0,0.02*br);
+  // head
+  let hx = Math.sin(t*0.7)*0.025 + Math.sin(t*1.9)*0.008, hy = Math.sin(t*0.45)*0.05 + Math.sin(t*1.3)*0.012, hz = Math.sin(t*0.55+1)*0.02;
+  hy += Math.sin(t*3.1)*0.03*ml; hx += Math.sin(t*4.3)*0.015*ml;
+  const nt = t - nodT0; if (nt < 0.7) hx += Math.sin(nt/0.7*Math.PI*2)*0.1*(1-nt/0.7);
+  if (listening) hz += Math.sin(t*0.9)*0.02;
+  hx += (hd.pitch||0)*env + (hd.bob ? Math.sin(t*9)*hd.bob*env : 0);
+  hy += (hd.yaw||0)*env + (hd.shake ? Math.sin(t*14)*hd.shake*env : 0);
+  hz += (hd.roll||0)*env;
+  setRot(bones.head, hx, hy, hz); setRot(bones.neck, hx*0.4, hy*0.4, hz*0.4);
+  // eyes: camera contact with saccades
+  if (t > nextSacc){
+    const away = Math.random() < 0.07; nextSacc = t + (away ? 0.7 : rnd(0.7,2.2)); awayUntil = away ? t+0.7 : 0;
+    const gx = away ? rnd(-0.5,0.5) : rnd(-0.05,0.05), gy = away ? rnd(-0.25,0.2) : rnd(-0.04,0.04);
+    lookGoal.set(cam.x+gx, home.y+gy, 2);
+  }
+  if (emo && emo.d.look && env > 0.5) lookGoal.set(emo.d.look[0], home.y+emo.d.look[1], 2);
+  lookTarget.position.lerp(lookGoal, Math.min(1, dt*25));
+  vrm.update(dt);
+}
+
+let last = performance.now()/1000;
+function frame(){
+  requestAnimationFrame(frame);
+  const t = performance.now()/1000, dt = Math.min(0.05, t-last); last = t;
+  update(dt, t);
+  const k = Math.min(1, dt*10);
+  camS.x += (cam.x-camS.x)*k; camS.y += (cam.y-camS.y)*k; camS.z += (cam.z-camS.z)*k;
+  camera.position.set(camS.x, camS.y, camS.z); camera.lookAt(camS.x, camS.y, 0);
+  renderer.render(scene, camera);
+}
+frame();
+AB.ready();
+</script></body></html>

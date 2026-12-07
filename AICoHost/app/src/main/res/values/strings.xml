@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AI Co-Host</string>
+    <string name="a11y_desc">Reads on-screen gift and comment text from TikTok LIVE on this device only, so your AI co-host can react. Nothing is sent anywhere except the text the AI needs to reply (to the AI provider you choose).</string>
+</resources>
