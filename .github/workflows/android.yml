@@ -22,5 +22,5 @@ jobs:
     - name: Releasing using Hub
       uses: sangatdesai/release-apk@main
       env:
-       GITHUB_TOKEN: ${{ secrets.TOKEN }}
+       GITHUB_TOKEN: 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
        APP_FOLDER: app
